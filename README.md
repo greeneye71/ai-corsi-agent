@@ -1,6 +1,6 @@
 # Corsi Conflavoro
 
-Applicazione locale in Python. Apre Chromium per il login manuale su Classroom. Il pannello permette di avviare, mettere in pausa e fermare il flusso delle lezioni. L’analisi IA è una fase successiva del [piano](PIANO_IMPLEMENTAZIONE.md).
+Applicazione locale in Python. Apre Chromium per il login manuale su Classroom. Il pannello permette di avviare, mettere in pausa e fermare il flusso delle lezioni. Durante un test, l’assistente può proporre risposte a partire dalle dispense del corso.
 
 ## Installazione, aggiornamento e avvio
 
@@ -28,6 +28,12 @@ Le dispense sono organizzate per corso e modulo in `~/.local/share/ai-corsi-agen
 Apri l’ingranaggio accanto alla versione e premi **Continua con ChatGPT**. Accedi e autorizza l’uso del piano nella nuova scheda del browser predefinito. Il pannello mostra l’account collegato e carica i modelli resi disponibili da OpenAI. Scegli un **Modello** per salvare la preferenza e usa **Aggiorna elenco** per ricaricare il catalogo. L’analisi delle lezioni è descritta nel [piano](PIANO_IMPLEMENTAZIONE.md).
 
 L’app conserva la configurazione in `~/.config/ai-corsi-agent/ia/chatgpt.json`, o sotto `XDG_CONFIG_HOME` se impostata. Il file è riservato all’utente locale. **Disconnetti** rimuove i token dalla configurazione e chiede a OpenAI di revocare la sessione. Puoi poi ricollegare lo stesso account o sceglierne un altro. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+
+## Assistenza sul test
+
+Seleziona un modello in **Impostazioni IA**, poi apri il test e premi **Analizza il test con ChatGPT**. L’app invia le domande, le opzioni e passaggi pertinenti estratti dalle dispense locali del corso. Per i PDF serve `pdftotext`, incluso su Fedora nel pacchetto `poppler-utils`. Sono supportati anche i file TXT.
+
+Controlla le proposte e le relative citazioni, poi premi **Compila selezionate**. Se le dispense non bastano, ChatGPT può proporre una risposta basata sulle sue conoscenze e motivarla. Queste proposte sono indicate come **Da verificare** e vanno selezionate a mano. L’app compila i campi ancora vuoti. Per consegnare, usa **Consegna Test** in Classroom.
 
 ## Registro diagnostico
 

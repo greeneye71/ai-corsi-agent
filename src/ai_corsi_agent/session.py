@@ -6,6 +6,7 @@ from enum import StrEnum
 from .classroom import Dialog, Module, Screen, module_ids
 
 MANUAL_PAUSE_MESSAGE = "Automazione in pausa."
+INCOMPLETE_VIDEO_MESSAGE = "Classroom segnala parti non viste. Controlla i dati di tracciamento del video."
 
 
 class Mode(StrEnum):
@@ -85,6 +86,7 @@ class Session:
         self._confirmation_deadline = 0.0
         self._confirmation_wait_since: float | None = None
         self._transition_since: float | None = None
+        self._overlap_destination: str | None = None
         self._saved_handouts: tuple[str, ...] = ()
 
     def _clear_startup(self) -> None:
@@ -187,15 +189,28 @@ class Session:
                 return self.pause("Classroom mostra un avviso da controllare nel browser.")
             if screen.module is not Module.VIDEO:
                 return self.pause("Classroom mostra un dialogo video in un altro tipo di modulo.")
-            if self._confirmed is screen.dialog:
+            secondary = screen.secondary_dialog
+            if self._confirmed is screen.dialog or (secondary and self._confirmed is secondary.kind):
                 if now >= self._confirmation_deadline:
                     return self.pause("Il dialogo è ancora aperto. Controllalo nel browser.")
                 return Decision("Attendo la chiusura del dialogo.")
-            if not screen.dialog_can_confirm:
+            if screen.dialog is Dialog.INCOMPLETE and self._overlap_destination is None:
+                return self.pause(INCOMPLETE_VIDEO_MESSAGE)
+            if (secondary or self._overlap_destination) and not self._next_after_overlap(screen):
+                return self.pause(INCOMPLETE_VIDEO_MESSAGE)
+            if not self.confirmable_dialogs(screen):
                 return self.wait_for_confirmation(now)
             return Decision("Confermo il dialogo di Classroom.", Action.CONFIRM)
         self._confirmed = None
         self._confirmation_wait_since = None
+
+        if self._overlap_destination is not None:
+            if not self._next_after_overlap(screen):
+                if screen.watched in (None, 100) and now < self._confirmation_deadline:
+                    return Decision("Attendo che Classroom confermi la disponibilità del modulo successivo.")
+                return self.pause(INCOMPLETE_VIDEO_MESSAGE)
+            if self._completed_since is None:
+                self._completed_since = now
 
         if screen.module is Module.VIDEO and self._completed_since is None:
             previously_completed = screen.watched == 100 and screen.next_url and not self._played
@@ -258,14 +273,36 @@ class Session:
             return Decision("Video in pausa. Attendo un dialogo di Classroom o la ripresa dal player.")
         return Decision("Avvio la riproduzione.", Action.PLAY)
 
+    def _next_after_overlap(self, screen: Screen) -> bool:
+        return (
+            screen.next_url is not None and screen.watched in (None, 100)
+            and (self._overlap_destination is None or screen.next_url == self._overlap_destination)
+        )
+
+    def confirmable_dialogs(self, screen: Screen) -> tuple[Dialog, ...]:
+        secondary = screen.secondary_dialog
+        if (secondary is not None or self._overlap_destination is not None) and not self._next_after_overlap(screen):
+            return ()
+
+        candidates = []
+        if screen.dialog in (Dialog.PRESENCE, Dialog.COMPLETION) and screen.dialog_can_confirm:
+            candidates.append(screen.dialog)
+        if secondary is not None and secondary.can_confirm:
+            candidates.append(secondary.kind)
+        if screen.dialog is Dialog.INCOMPLETE and screen.dialog_can_confirm and self._overlap_destination is not None:
+            candidates.append(Dialog.INCOMPLETE)
+        return tuple(candidates)
+
     def wait_for_confirmation(self, now: float) -> Decision:
         if self._confirmation_wait_since is None:
             self._confirmation_wait_since = now
         if now - self._confirmation_wait_since >= self.DIALOG_TIMEOUT:
-            return self.pause("Il pulsante OK del dialogo non è cliccabile. Controllalo nel browser.")
-        return Decision("Attendo che il pulsante OK sia cliccabile.")
+            return self.pause("Il pulsante del dialogo non è cliccabile. Controllalo nel browser.")
+        return Decision("Attendo che il pulsante del dialogo sia cliccabile.")
 
-    def record_action(self, action: Action, screen: Screen, player: Player, now: float) -> None:
+    def record_action(
+        self, action: Action, screen: Screen, player: Player, now: float, *, confirmed_dialog: Dialog | None = None,
+    ) -> None:
         """Registra il tentativo prima dell’invio, anche se il browser risponde tardi."""
         if action is Action.PLAY:
             self._startup_since = now
@@ -275,12 +312,14 @@ class Session:
             self._startup_retried = True
             self._pause_for_retry_since = now
         elif action is Action.CONFIRM:
-            self._confirmed = screen.dialog
+            self._confirmed = confirmed_dialog or screen.dialog
+            if screen.secondary_dialog and screen.secondary_dialog.kind is Dialog.INCOMPLETE:
+                self._overlap_destination = screen.next_url
             self._confirmation_wait_since = None
             self._confirmation_deadline = now + self.DIALOG_TIMEOUT
-            if screen.dialog is Dialog.COMPLETION:
+            if self._confirmed is Dialog.COMPLETION:
                 self._completed_since = now
-            elif screen.dialog is Dialog.PRESENCE:
+            elif self._confirmed is Dialog.PRESENCE:
                 self._resume_player = self._played or player is Player.PLAYING
                 self._clear_startup()
         elif action is Action.SAVE_HANDOUTS:

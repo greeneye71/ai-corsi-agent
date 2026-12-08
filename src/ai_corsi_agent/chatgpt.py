@@ -141,26 +141,7 @@ class ChatGPTSettings:
 
     def models(self) -> ModelCatalog:
         with self._lock():
-            settings = self._read()
-            account = settings.get("account", {})
-            if not _PLAN_SCOPES.issubset(account.get("scopes", [])) or not account.get("access_token"):
-                raise ChatGPTError("Autorizza l’uso del piano ChatGPT per caricare i modelli.")
-            if account.get("expires_at", 0) <= time() + 60:
-                try:
-                    replacement = _request_json(_TOKEN_PATH, {
-                        "grant_type": "refresh_token",
-                        "client_id": account["client_id"],
-                        "refresh_token": account["refresh_token"],
-                        "resource": _RESOURCE,
-                    })
-                except ChatGPTError as error:
-                    raise ChatGPTError(f"Rinnovo ChatGPT non riuscito. {error}") from None
-                account.update(_plan_credentials(replacement))
-                if isinstance(replacement.get("scope"), str):
-                    account["scopes"] = replacement["scope"].split()
-                self._write(settings)
-                if not _PLAN_SCOPES.issubset(account["scopes"]):
-                    raise ChatGPTError("Ricollega ChatGPT per autorizzare l’uso del piano.")
+            account = self._plan_account(self._read())
             response = _request_json("/v1/models", hostname="api.openai.com", bearer=account["access_token"])
             if not isinstance(response.get("models"), list):
                 raise ChatGPTError("OpenAI non ha restituito un elenco di modelli valido.")
@@ -172,6 +153,46 @@ class ChatGPTSettings:
                 and isinstance(item.get("display_name"), str) and item["display_name"]
             }
             return ModelCatalog(account["client_id"], tuple(models.items()))
+
+    def generate_text(self, instructions: str, prompt: str, cancelled: Event) -> str:
+        with self._lock():
+            settings = self._read()
+            model = settings.get("account", {}).get("preferred_model")
+            if not model:
+                raise ChatGPTError("Collega ChatGPT e scegli un modello nelle Impostazioni IA prima dell’analisi.")
+            account = self._plan_account(settings)
+        if cancelled.is_set():
+            return ""
+        return _stream_text(account["access_token"], {
+            "model": model,
+            "instructions": instructions,
+            "input": [{"role": "user", "content": prompt}],
+            "store": False,
+            "stream": True,
+        }, cancelled)
+
+    def _plan_account(self, settings: dict) -> dict:
+        account = settings.get("account", {})
+        if not _PLAN_SCOPES.issubset(account.get("scopes", [])) or not account.get("access_token"):
+            raise ChatGPTError("Autorizza l’uso del piano ChatGPT nelle Impostazioni IA.")
+        if account.get("expires_at", 0) > time() + 60:
+            return account
+        try:
+            replacement = _request_json(_TOKEN_PATH, {
+                "grant_type": "refresh_token",
+                "client_id": account["client_id"],
+                "refresh_token": account["refresh_token"],
+                "resource": _RESOURCE,
+            })
+        except ChatGPTError as error:
+            raise ChatGPTError(f"Rinnovo ChatGPT non riuscito. {error}") from None
+        account.update(_plan_credentials(replacement))
+        if isinstance(replacement.get("scope"), str):
+            account["scopes"] = replacement["scope"].split()
+        self._write(settings)
+        if not _PLAN_SCOPES.issubset(account["scopes"]):
+            raise ChatGPTError("Ricollega ChatGPT per autorizzare l’uso del piano.")
+        return account
 
     def save_model(self, catalog: ModelCatalog, model: str) -> None:
         with self._lock():
@@ -367,6 +388,66 @@ def _request_json(path: str, data: dict | None = None, *, hostname: str = _HOST,
         raise ChatGPTError("Impossibile comunicare con OpenAI. Controlla la rete e riprova.") from None
     finally:
         connection.close()
+
+
+def _stream_text(access_token: str, payload: dict, cancelled: Event) -> str:
+    connection = HTTPSConnection("api.openai.com", timeout=35)
+    try:
+        connection.request("POST", "/v1/responses", json.dumps(payload).encode(), headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "text/event-stream",
+            "Content-Type": "application/json",
+        })
+        response = connection.getresponse()
+        if response.status in (401, 403):
+            raise ChatGPTError("OpenAI ha rifiutato l’accesso. Verifica il piano o ricollega ChatGPT.")
+        if response.status in (400, 404):
+            raise ChatGPTError("OpenAI ha rifiutato la richiesta. Controlla il modello nelle Impostazioni IA.")
+        if response.status == 429:
+            raise ChatGPTError("Limite di richieste ChatGPT raggiunto. Riprova più tardi.")
+        if response.status != 200:
+            raise ChatGPTError("ChatGPT è temporaneamente indisponibile.")
+        return _read_text_events(response, cancelled)
+    except (OSError, ValueError, HTTPException):
+        raise ChatGPTError("Impossibile completare la risposta di ChatGPT. Controlla la rete e riprova.") from None
+    finally:
+        connection.close()
+
+
+def _read_text_events(response, cancelled: Event) -> str:
+    chunks = []
+    characters = 0
+    lines = []
+    event_size = 0
+    deadline = monotonic() + 120
+    while monotonic() < deadline:
+        if cancelled.is_set():
+            return ""
+        line = response.readline(2_000_001)
+        if not line:
+            break
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            item = line[5:].lstrip(b" ")
+            event_size += len(item)
+            if event_size > 2_000_000:
+                raise ChatGPTError("La risposta di ChatGPT è troppo grande.")
+            lines.append(item)
+        elif not line and lines:
+            event = json.loads(b"\n".join(lines))
+            lines.clear()
+            event_size = 0
+            kind = event.get("type") if isinstance(event, dict) else None
+            if kind == "response.output_text.delta" and isinstance(event.get("delta"), str):
+                characters += len(event["delta"])
+                if characters > 160_000:
+                    raise ChatGPTError("La risposta di ChatGPT è troppo grande.")
+                chunks.append(event["delta"])
+            elif kind == "response.completed":
+                return "".join(chunks)
+            elif kind in ("response.failed", "response.incomplete", "error"):
+                break
+    raise ChatGPTError("ChatGPT non ha completato la risposta. Riprova l’analisi.")
 
 
 def _plan_credentials(tokens: dict) -> dict:

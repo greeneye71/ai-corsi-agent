@@ -94,6 +94,58 @@ class DialogCommandTests(TestCase):
         self.assertEqual(presence_button.click.call_count, 2)
         self.assertEqual(completion_button.click.call_count, 2)
 
+    def test_handles_overlapping_missing_parts_and_completion_in_either_stacking_order(self):
+        from playwright.sync_api import TimeoutError
+
+        from ai_corsi_agent.browser import BrowserWorker
+        from ai_corsi_agent.classroom import Dialog
+        from ai_corsi_agent.session import Action, Mode, Player
+
+        completion = read_fixture(5, synthetic=True)
+        warning = (
+            '<div class="dialog modal is-active" aria-modal="true">'
+            '<h2 class="modal-card-title">Attenzione!!! Ci sono parti non viste.</h2>'
+            '<div class="modal-card-body">Questo modulo deve essere visto per intero. '
+            'Usa la sezione <strong>Mostra/Nascondi dati di tracciamento</strong> sotto il player.</div>'
+            '<footer class="modal-card-foot"><button>Ho capito</button></footer></div>'
+        )
+        main = '<main><h2>Modulo video: Esempio</h2><a href="201">Prossimo modulo</a></main>'
+        for completion_first in (True, False):
+            with self.subTest(completion_first=completion_first):
+                page = SimpleNamespace(url=CURRENT, content=Mock(return_value=main + completion + warning))
+                worker = BrowserWorker(Path("unused"))
+                screen = worker._inspect(page)
+                self.assertEqual(screen.dialog, Dialog.COMPLETION)
+                self.assertEqual(screen.secondary_dialog.kind, Dialog.INCOMPLETE)
+                worker._session.start(screen, monotonic())
+                completion_button, warning_button = Mock(), Mock()
+                buttons = {Dialog.COMPLETION: completion_button, Dialog.INCOMPLETE: warning_button}
+                worker._dialog_button = Mock(side_effect=lambda page, dialog: buttons[dialog])
+                if not completion_first:
+                    completion_button.click.side_effect = [TimeoutError("intercepts pointer events"), None, None]
+
+                def step():
+                    screen = worker._inspect(page)
+                    decision = worker._session.decide(screen, Player.LOADING, monotonic())
+                    if decision.action is Action.CONFIRM:
+                        worker._perform(page, screen, Player.LOADING, decision.action)
+                    return decision.action
+
+                click = call(timeout=3_000, no_wait_after=True)
+                self.assertEqual(step(), Action.CONFIRM)
+                front, back = (completion_button, warning_button) if completion_first else (warning_button, completion_button)
+                self.assertIn(click, front.click.call_args_list)
+                self.assertNotIn(click, back.click.call_args_list)
+                self.assertIsNone(step())
+                page.content.return_value = main + (warning if completion_first else completion)
+                self.assertEqual(step(), Action.CONFIRM)
+                self.assertEqual(back.click.call_args_list.count(click), 1)
+                self.assertIsNone(step())
+                page.content.return_value = main
+                self.assertEqual(step(), Action.NEXT)
+                self.assertEqual(front.click.call_args_list.count(click), 1)
+                self.assertEqual(worker._session.mode, Mode.RUNNING)
+
 
 @skipUnless(find_spec("playwright"), "Playwright non è installato")
 class PlayerCommandTests(TestCase):
@@ -249,3 +301,24 @@ class BrowserTests(TestCase):
         self.page.locator("a").evaluate("link => link.removeAttribute('aria-disabled')")
         self.worker._perform(self.page, screen, Player.LOADING, Action.NEXT)
         self.page.wait_for_url(NEXT)
+
+    def test_fills_only_empty_radios_and_never_uses_submit(self):
+        from ai_corsi_agent.assessment import AssessmentError
+
+        fixture = Path(__file__).with_name("fixtures") / "assessment.html"
+        self.responses[CURRENT] = fixture.read_text(encoding="utf-8")
+        self.page.goto(CURRENT)
+        snapshot = self.worker._assessment_snapshot(self.page)
+        self.page.locator("#report-b").check()
+        self.page.locator("form").evaluate(
+            "form => form.addEventListener('submit', event => { event.preventDefault(); form.dataset.sent = 'yes'; })"
+        )
+        self.assertEqual(self.worker._fill_answers(self.page, snapshot, ((1, 1), (2, 1))), 1)
+        self.assertTrue(self.page.locator("#inspect-b").is_checked())
+        self.assertTrue(self.page.locator("#report-b").is_checked())
+        self.assertIsNone(self.page.locator("form").get_attribute("data-sent"))
+
+        self.page.reload()
+        with self.assertRaises(AssessmentError):
+            self.worker._fill_answers(self.page, snapshot, ((1, 1),))
+        self.assertFalse(self.page.locator("#inspect-b").is_checked())

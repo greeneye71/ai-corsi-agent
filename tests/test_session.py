@@ -1,7 +1,7 @@
 from dataclasses import replace
 from unittest import TestCase
 
-from ai_corsi_agent.classroom import Dialog, Module, Screen
+from ai_corsi_agent.classroom import Dialog, DialogState, Module, Screen
 from ai_corsi_agent.session import Action, Mode, PlaybackClock, Player, Session
 
 BASE = "https://classroom.conflavoro.it/user/user_subscriptions/100/play_courses/play_modules/"
@@ -145,6 +145,37 @@ class SessionTests(TestCase):
         self.assertEqual(self.session.mode, Mode.RUNNING)
         self.assertIsNone(self.step(blocked, Player.PAUSED, 1 + Session.DIALOG_TIMEOUT))
         self.assertEqual(self.session.mode, Mode.PAUSED)
+
+    def test_missing_parts_requires_manual_review_without_a_validated_next_module(self):
+        missing = replace(VIDEO, watched=None, dialog=Dialog.INCOMPLETE, dialog_can_confirm=True, next_url=NEXT)
+        combined = replace(
+            missing, dialog=Dialog.COMPLETION, secondary_dialog=DialogState(Dialog.INCOMPLETE, True),
+        )
+        for screen in (missing, replace(combined, next_url=None), replace(combined, watched=99)):
+            with self.subTest(screen=screen):
+                self.session.start(VIDEO, 0)
+                self.assertIsNone(self.step(screen, Player.PLAYING, 1))
+                self.assertEqual(self.session.mode, Mode.PAUSED)
+
+    def test_requires_the_same_enabled_link_after_dismissing_both_conflicting_dialogs(self):
+        combined = replace(
+            VIDEO, watched=100, dialog=Dialog.COMPLETION, dialog_can_confirm=True,
+            secondary_dialog=DialogState(Dialog.INCOMPLETE, True), next_url=NEXT,
+        )
+        warning = replace(combined, dialog=Dialog.INCOMPLETE, secondary_dialog=None)
+        other_destination = NEXT.removesuffix("201") + "202"
+        for destination in (None, other_destination, NEXT):
+            with self.subTest(destination=destination):
+                self.session.start(VIDEO, 0)
+                self.assertEqual(self.step(combined, Player.PLAYING, 1), Action.CONFIRM)
+                self.assertEqual(self.step(warning, Player.PLAYING, 2), Action.CONFIRM)
+                clear = replace(VIDEO, watched=100, next_url=destination)
+                if destination == NEXT:
+                    self.assertEqual(self.step(clear, Player.PLAYING, 3), Action.NEXT)
+                else:
+                    self.assertIsNone(self.step(clear, Player.PLAYING, 3))
+                    self.assertIsNone(self.step(clear, Player.PLAYING, 2 + Session.DIALOG_TIMEOUT))
+                    self.assertEqual(self.session.mode, Mode.PAUSED)
 
     def test_does_not_repeat_failed_navigation_after_timeout(self):
         completed = replace(VIDEO, watched=100, next_url=NEXT)

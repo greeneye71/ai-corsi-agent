@@ -123,6 +123,20 @@ class ChatGPTSettingsTests(TestCase):
         with self.assertRaisesRegex(chatgpt.ChatGPTError, "cambiato"):
             self.settings.save_model(catalog, "one")
 
+    def test_analysis_uses_the_saved_model_and_streaming_plan_request(self):
+        self.settings.connect(Event())
+        self.settings.save_model(chatgpt.ModelCatalog("oaiapp_example", (("one", "Modello 1"),)), "one")
+        with patch.object(chatgpt, "_stream_text", return_value="risposta") as stream:
+            cancelled = Event()
+            self.assertEqual(self.settings.generate_text("istruzioni", "domande", cancelled), "risposta")
+        token, payload, event = stream.call_args.args
+        self.assertEqual(token, _TOKENS["access_token"])
+        self.assertEqual(payload, {
+            "model": "one", "instructions": "istruzioni", "input": [{"role": "user", "content": "domande"}],
+            "store": False, "stream": True,
+        })
+        self.assertIs(event, cancelled)
+
 
 class ChatGPTCallbackTests(TestCase):
     def test_browser_callback_checks_state_and_matches_redirect(self):
@@ -207,3 +221,15 @@ class ChatGPTIdentityTests(TestCase):
         self.assertEqual(verify["issuer"], "https://auth.openai.com")
         self.assertEqual(verify["audience"], "client")
         self.assertIn("exp", verify["options"]["require"])
+
+
+class ChatGPTStreamingTests(TestCase):
+    def test_accepts_text_only_from_a_completed_stream(self):
+        deltas = (
+            b'data: {"type":"response.output_text.delta","delta":"cia"}\r\n\r\n'
+            b'data: {"type":"response.output_text.delta","delta":"o"}\n\n'
+        )
+        complete = b'data: {"type":"response.completed"}\n\n'
+        self.assertEqual(chatgpt._read_text_events(BytesIO(deltas + complete), Event()), "ciao")
+        with self.assertRaisesRegex(chatgpt.ChatGPTError, "completato"):
+            chatgpt._read_text_events(BytesIO(deltas), Event())

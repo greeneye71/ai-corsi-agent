@@ -31,7 +31,7 @@ Le regole locali riconoscono i casi noti dal tipo di modulo, dal titolo e dal me
 
 ### Proposta per il ripasso e i questionari
 
-Il pannello dell’IA può partire dalle dispense locali, cercare i passaggi pertinenti alla domanda e mostrare una risposta candidata con il documento e la pagina di riferimento. Per il ripasso, può anche generare domande con spiegazioni. Per un questionario con esito registrato, la proposta è aprire l’assistente esplicitamente, rivedere le risposte e confermare quali inserire. L’avvio della prova e l’invio delle risposte spettano all’utente. La compilazione richiede un esempio reale dei campi del questionario e una prova separata dal flusso video.
+Su un test a scelta singola, l’utente apre l’assistente dal pannello. L’app cerca i passaggi pertinenti nelle dispense del corso e mostra le risposte candidate con la citazione, il documento e la pagina. Se le dispense non bastano, l’app può mostrare una proposta motivata basata sulle conoscenze del modello. Queste proposte sono indicate come da verificare e iniziano deselezionate. L’utente rivede e seleziona le proposte da inserire. La compilazione riguarda i campi ancora vuoti e verifica che la pagina del test sia la stessa. L’avvio e la consegna della prova spettano all’utente.
 
 ## Gestione delle attese
 
@@ -52,6 +52,6 @@ Se il popup resta aperto dopo la conferma, il player non risponde, la connession
 | Pausa durante un’attesa o una risposta IA | Il pannello resta reattivo. Le azioni automatiche ripartono solo dopo «Riprendi». |
 | IA spenta, indisponibile o senza riscontri | I casi noti funzionano. Per uno stato incerto il pannello indica che serve un intervento. |
 
-Gli HTML sono sufficienti per il riconoscimento iniziale. Il collaudo sul portale deve ancora confermare il comportamento del player e dei popup. Manca un esempio reale della schermata d’ingresso a un questionario o test. La prova con ChatGPT Plus richiede il consenso dell’utente durante l’accesso.
+Gli HTML sono sufficienti per il riconoscimento iniziale. Il collaudo sul portale comprende il comportamento del player, dei popup e dell’assistente sul test. L’esempio locale `8-test.html` rappresenta la pagina delle domande del test finale. La prova con ChatGPT Plus richiede il consenso dell’utente durante l’accesso.
 
 L’ordine di lavoro è descritto nel [piano di implementazione](PIANO_IMPLEMENTAZIONE.md).

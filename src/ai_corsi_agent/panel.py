@@ -9,6 +9,7 @@ import customtkinter as ctk
 
 from . import __version__
 from .ai_dialog import AISettingsDialog
+from .assessment_dialog import AssessmentDialog
 from .browser import BrowserWorker, Command, Status
 from .chatgpt import ChatGPTSettings
 from .session import Mode
@@ -27,6 +28,7 @@ class Panel(ctk.CTk):
         self._log_path = log_path
         self._ai_settings = ChatGPTSettings(ai_config)
         self._ai_dialog: AISettingsDialog | None = None
+        self._assessment_dialog: AssessmentDialog | None = None
         self._worker: BrowserWorker | None = None
         self._status = Status(Mode.MANUAL, "Apertura di Classroom…")
         self._last_event: tuple[str, str] | None = None
@@ -75,6 +77,9 @@ class Panel(ctk.CTk):
         self._pause.grid(row=0, column=1, sticky="ew", padx=6)
         self._stop = ctk.CTkButton(controls, text="Ferma", width=100, command=lambda: self._send(Command.STOP))
         self._stop.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+        self._analyze = ctk.CTkButton(self, text="Analizza il test con ChatGPT", command=self._open_assessment)
+        self._analyze.grid(row=4, column=0, sticky="ew", padx=24, pady=(0, 8))
+        self._analyze.grid_remove()
 
         event_header = ctk.CTkFrame(self, fg_color="transparent")
         event_header.grid(row=5, column=0, sticky="ew", padx=24, pady=(4, 0))
@@ -110,6 +115,15 @@ class Panel(ctk.CTk):
         self.clipboard_clear()
         self.clipboard_append(str(self._log_path))
         self._copy_log.configure(text="Percorso copiato")
+
+    def _open_assessment(self) -> None:
+        if not self._worker or not self._status.assessment_open or self._closing:
+            return
+        if self._assessment_dialog is None or not self._assessment_dialog.winfo_exists():
+            self._assessment_dialog = AssessmentDialog(self, self._worker, self._ai_settings, self._handouts)
+        else:
+            self._assessment_dialog.lift()
+        self._assessment_dialog.focus_set()
 
     def _copy_handouts_path(self) -> None:
         self.clipboard_clear()
@@ -157,6 +171,10 @@ class Panel(ctk.CTk):
             state="normal" if status.browser_open and active and not self._closing else "disabled",
         )
         self._stop.configure(state="normal" if status.browser_open and active and not self._closing else "disabled")
+        if status.assessment_open and not self._closing:
+            self._analyze.grid()
+        else:
+            self._analyze.grid_remove()
 
         event = (status.title, status.message)
         if event != self._last_event:
@@ -189,6 +207,8 @@ class Panel(ctk.CTk):
         self._closing = True
         if self._ai_dialog is not None and self._ai_dialog.winfo_exists():
             self._ai_dialog.destroy()
+        if self._assessment_dialog is not None and self._assessment_dialog.winfo_exists():
+            self._assessment_dialog.destroy()
         self._send(Command.CLOSE)
         self._render(self._status)
         self._wait_for_close(monotonic() + 25)

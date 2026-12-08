@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -14,16 +15,20 @@ from urllib.parse import urljoin
 from playwright.sync_api import BrowserContext, Error as BrowserError
 from playwright.sync_api import Frame, Locator, Page, sync_playwright
 
+from .assessment import Assessment, AssessmentError, read_questions
 from .classroom import (
     CLASSROOM_URL,
     COMPLETION_MESSAGE,
     COMPLETION_SELECTOR,
     COMPLETION_TITLE,
+    INCOMPLETE_MESSAGE,
+    INCOMPLETE_TITLE,
     NEXT_MODULE,
     PRESENCE_MESSAGE,
     PRESENCE_SELECTOR,
     PRESENCE_TITLE,
     Dialog,
+    DialogState,
     Module,
     Screen,
     is_vimeo_player,
@@ -44,6 +49,30 @@ _CLICK_READINESS = {
     "strict mode violation": "più pulsanti corrispondenti",
     "detached": "pulsante rimosso o ricreato",
 }
+_FILL_RADIOS = r"""({url, documentTime, choices}) => {
+    if (location.href !== url || performance.timeOrigin !== documentTime) return null;
+    const radios = choices.map(({id}) => document.getElementById(id));
+    const form = radios[0]?.form;
+    if (!form || !form.closest('main') || form.method !== 'post') return null;
+    const destination = new URL(form.action);
+    if (destination.origin !== location.origin ||
+        destination.pathname.replace(/\/$/, '') !== location.pathname.replace(/\/$/, '')) return null;
+    if (radios.some((radio, i) => !radio?.matches('input[type="radio"]') ||
+        radio.form !== form || radio.matches(':disabled') || radio.closest('[hidden], [aria-hidden=true]') ||
+        !radio.getClientRects().length ||
+        radio.name !== choices[i].group || radio.value !== choices[i].value)) return null;
+
+    const answered = new Set(Array.from(form.elements).filter(input =>
+        input.type === 'radio' && input.checked).map(input => input.name));
+    let filled = 0;
+    for (const radio of radios) {
+        if (!answered.has(radio.name)) {
+            radio.checked = true;
+            filled++;
+        }
+    }
+    return filled;
+}"""
 
 
 def _click_failure_reason(error: BrowserError) -> str:
@@ -66,6 +95,19 @@ class Status:
     title: str = ""
     watched: int | None = None
     browser_open: bool = False
+    assessment_open: bool = False
+
+
+@dataclass(frozen=True)
+class _ReadAssessment:
+    result: Future[Assessment]
+
+
+@dataclass(frozen=True)
+class _FillAssessment:
+    assessment: Assessment
+    answers: tuple[tuple[int, int], ...]
+    result: Future[int]
 
 
 class BrowserWorker:
@@ -73,12 +115,12 @@ class BrowserWorker:
         self.profile = profile
         self._handouts_directory = handouts_directory or profile.parent / "dispense"
         self.updates: Queue[Status] = Queue()
-        self._commands: Queue[Command] = Queue()
+        self._commands: Queue[Command | _ReadAssessment | _FillAssessment] = Queue()
         self._suspended = Event()
         self._command_lock = Lock()
         self._session = Session()
         self._last_status: Status | None = None
-        self._last_view: tuple[Module, bool, Dialog | None, bool, bool, int, int] | None = None
+        self._last_view: tuple[Module, bool, Dialog | None, bool, bool, int, int, DialogState | None] | None = None
         self._last_player: Player | None = None
         self._player_source: tuple[str, Frame] | None = None
         self._playback_clock = PlaybackClock()
@@ -97,8 +139,21 @@ class BrowserWorker:
             if self._commands.empty():
                 self._suspended.clear()
 
+    def read_assessment(self) -> Future[Assessment]:
+        result: Future[Assessment] = Future()
+        self._commands.put(_ReadAssessment(result))
+        return result
+
+    def fill_assessment(self, assessment: Assessment, answers: tuple[tuple[int, int], ...]) -> Future[int]:
+        result: Future[int] = Future()
+        self._commands.put(_FillAssessment(assessment, answers, result))
+        return result
+
     def _publish(self, message: str, browser_open: bool = True) -> None:
-        status = Status(self._session.mode, message, self._screen.title, self._screen.watched, browser_open)
+        status = Status(
+            self._session.mode, message, self._screen.title, self._screen.watched,
+            browser_open, browser_open and self._screen.module is Module.ASSESSMENT,
+        )
         if status != self._last_status:
             if browser_open and (
                 self._last_status is None
@@ -113,8 +168,9 @@ class BrowserWorker:
     def _log_block(self, reason: str) -> None:
         screen = self._screen
         logger.warning(
-            "Blocco automazione motivo=%s modulo=%s player=%s dialoghi=%d prossimo=%s dispense=%d",
+            "Blocco automazione motivo=%s modulo=%s player=%s dialoghi=%d prossimo=%s dispense=%d avanzamento=%s",
             reason, screen.module, self._last_player, screen.dialog_count, bool(screen.next_url), len(screen.handouts),
+            screen.watched,
         )
         for dialog in screen.dialog_details:
             logger.warning("Dettaglio avviso %s", json.dumps(asdict(dialog), ensure_ascii=False))
@@ -158,6 +214,9 @@ class BrowserWorker:
             except Empty:
                 command = None
 
+            if isinstance(command, (_ReadAssessment, _FillAssessment)):
+                self._handle_assessment(page, command)
+                continue
             if command is not None:
                 logger.info("comando=%s", command)
             if command is Command.CLOSE:
@@ -221,6 +280,57 @@ class BrowserWorker:
                     else:
                         self._publish("Attendo che la pagina si stabilizzi.")
 
+    def _handle_assessment(self, page: Page, command: _ReadAssessment | _FillAssessment) -> None:
+        if not command.result.set_running_or_notify_cancel():
+            return
+        try:
+            if page.is_closed():
+                raise AssessmentError("La scheda del test è stata chiusa.")
+            if isinstance(command, _ReadAssessment):
+                command.result.set_result(self._assessment_snapshot(page))
+            else:
+                command.result.set_result(self._fill_answers(page, command.assessment, command.answers))
+        except AssessmentError as error:
+            command.result.set_exception(error)
+        except BrowserError:
+            command.result.set_exception(AssessmentError("La pagina del test è cambiata. Riapri l’analisi."))
+
+    def _assessment_snapshot(self, page: Page) -> Assessment:
+        screen = self._inspect(page)
+        if screen.module is not Module.ASSESSMENT or module_ids(screen.url) is None:
+            raise AssessmentError("Apri la pagina delle domande del test in Classroom.")
+        if screen.dialog is not None:
+            raise AssessmentError("Chiudi l’avviso di Classroom prima di usare l’assistente del test.")
+        document = page.evaluate("performance.timeOrigin")
+        questions = read_questions(self._last_html)
+        if page.url != screen.url:
+            raise AssessmentError("La pagina del test è cambiata. Riapri l’analisi.")
+        return Assessment(screen.url, document, questions)
+
+    def _fill_answers(self, page: Page, assessment: Assessment, answers: tuple[tuple[int, int], ...]) -> int:
+        if self._assessment_snapshot(page) != assessment:
+            raise AssessmentError("Le domande o la pagina sono cambiate. Riapri l’analisi.")
+        choices = []
+        seen = set()
+        for number, option in answers:
+            if not 1 <= number <= len(assessment.questions) or number in seen:
+                raise AssessmentError("La selezione delle domande non è più valida.")
+            question = assessment.questions[number - 1]
+            if not 1 <= option <= len(question.choices):
+                raise AssessmentError("La selezione delle risposte non è più valida.")
+            choice = question.choices[option - 1]
+            choices.append({"id": choice.element_id, "group": question.group, "value": choice.value})
+            seen.add(number)
+        if not choices:
+            return 0
+        filled = page.evaluate(_FILL_RADIOS, {
+            "url": assessment.url, "documentTime": assessment.document, "choices": choices,
+        })
+        if filled is None:
+            raise AssessmentError("I campi del test sono cambiati. Riapri l’analisi.")
+        logger.info("Test compilazione assistita selezionate=%d compilate=%d", len(choices), filled)
+        return filled
+
     def _inspect(self, page: Page) -> Screen:
         url = page.url
         html = page.content()
@@ -232,13 +342,18 @@ class BrowserWorker:
             screen = self._screen
             view = (
                 screen.module, screen.has_player, screen.dialog, screen.dialog_can_confirm,
-                bool(screen.next_url), len(screen.handouts), screen.dialog_count,
+                bool(screen.next_url), len(screen.handouts), screen.dialog_count, screen.secondary_dialog,
             )
             if view != self._last_view:
                 logger.info(
                     "schermata modulo=%s vimeo=%s dialogo=%s confermabile=%s prossimo=%s dispense=%s dialoghi=%d",
-                    *view,
+                    *view[:-1],
                 )
+                if screen.secondary_dialog:
+                    logger.info(
+                        "Dialogo sovrapposto tipo=%s confermabile=%s avanzamento=%s",
+                        screen.secondary_dialog.kind, screen.secondary_dialog.can_confirm, screen.watched,
+                    )
                 self._last_view = view
         return self._screen
 
@@ -307,6 +422,11 @@ class BrowserWorker:
 
     @staticmethod
     def _dialog_button(page: Page, dialog: Dialog) -> Locator:
+        if dialog is Dialog.INCOMPLETE:
+            title = page.get_by_text(INCOMPLETE_TITLE, exact=True)
+            body = page.locator(".modal-card-body").filter(has_text=INCOMPLETE_MESSAGE)
+            box = page.locator(".modal.is-active").filter(has=title).filter(has=body)
+            return box.get_by_role("button", name="Ho capito", exact=True)
         if dialog is Dialog.PRESENCE:
             selector, title, message = PRESENCE_SELECTOR, PRESENCE_TITLE, PRESENCE_MESSAGE
         else:
@@ -316,26 +436,31 @@ class BrowserWorker:
         return box.get_by_role("button", name="OK", exact=True)
 
     def _confirm_dialog(self, page: Page, screen: Screen, player: Player) -> None:
-        if screen.dialog not in (Dialog.PRESENCE, Dialog.COMPLETION) or not screen.dialog_can_confirm:
+        candidates = self._session.confirmable_dialogs(screen)
+        if not candidates:
             return
-        button = self._dialog_button(page, screen.dialog)
-        try:
-            button.click(trial=True, timeout=1_500)
-        except BrowserError as error:
-            logger.info("Conferma da attendere dialogo=%s motivo=%s", screen.dialog, _click_failure_reason(error))
+        for dialog in candidates:
+            button = self._dialog_button(page, dialog)
+            try:
+                button.click(trial=True, timeout=1_500)
+            except BrowserError as error:
+                logger.info("Conferma da attendere dialogo=%s motivo=%s", dialog, _click_failure_reason(error))
+                continue
+            break
+        else:
             decision = self._session.wait_for_confirmation(monotonic())
             self._publish(decision.message)
             return
 
         if self._inspect(page) != screen or self._suspended.is_set() or page.url != screen.url:
             return
-        self._session.record_action(Action.CONFIRM, screen, player, monotonic())
-        logger.info("azione=%s dialogo=%s", Action.CONFIRM, screen.dialog)
+        self._session.record_action(Action.CONFIRM, screen, player, monotonic(), confirmed_dialog=dialog)
+        logger.info("azione=%s dialogo=%s", Action.CONFIRM, dialog)
         try:
             button.click(timeout=3_000, no_wait_after=True)
             logger.info("Azione inviata azione=%s comando=pulsante", Action.CONFIRM)
         except BrowserError as error:
-            logger.warning("Esito del clic non confermato dialogo=%s motivo=%s", screen.dialog, _click_failure_reason(error))
+            logger.warning("Esito del clic non confermato dialogo=%s motivo=%s", dialog, _click_failure_reason(error))
             self._publish("Attendo la chiusura del dialogo dopo il tentativo di conferma.")
 
     def _perform(self, page: Page, expected: Screen, player: Player, action: Action) -> None:

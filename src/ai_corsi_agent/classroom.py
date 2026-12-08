@@ -17,6 +17,10 @@ PRESENCE_TITLE = "Controllo presenza"
 PRESENCE_MESSAGE = "Clicca OK per riprendere"
 COMPLETION_TITLE = "Bene!"
 COMPLETION_MESSAGE = "Hai visionato il video nella sua interezza, ora puoi procedere con il successivo."
+INCOMPLETE_TITLE = "Attenzione!!! Ci sono parti non viste."
+INCOMPLETE_MESSAGE = re.compile(
+    r"^Questo modulo deve essere visto per intero\.\s+.*Mostra/Nascondi dati di tracciamento", re.DOTALL,
+)
 
 PRESENCE_SELECTOR = '.swal2-popup.swal2-show[role="dialog"]'
 COMPLETION_SELECTOR = '.dialog.modal.is-active[aria-modal="true"]'
@@ -42,6 +46,7 @@ class Module(StrEnum):
 class Dialog(StrEnum):
     PRESENCE = "presenza"
     COMPLETION = "completamento"
+    INCOMPLETE = "parti non viste"
     TRANSITION = "in transizione"
     UNKNOWN = "sconosciuto"
 
@@ -61,6 +66,12 @@ class DialogDetails:
 
 
 @dataclass(frozen=True)
+class DialogState:
+    kind: Dialog
+    can_confirm: bool = False
+
+
+@dataclass(frozen=True)
 class Screen:
     url: str
     title: str = ""
@@ -74,6 +85,7 @@ class Screen:
     handouts: tuple[str, ...] = ()
     dialog_count: int = field(default=0, compare=False)
     dialog_details: tuple[DialogDetails, ...] = field(default=(), compare=False)
+    secondary_dialog: DialogState | None = None
 
 
 def module_ids(url: str) -> tuple[str, str] | None:
@@ -149,8 +161,10 @@ def _describe_dialog(box: Tag) -> DialogDetails:
     return DialogDetails(kind, title, _dialog_text(body, 480), tuple(buttons))
 
 
-def _classify_dialog(box: Tag) -> tuple[Dialog, bool]:
+def _classify_dialog(box: Tag) -> DialogState:
     classes = set(box.get("class", []))
+    expected_message: str | re.Pattern[str]
+    button_label = "OK"
     if "swal2-popup" in classes:
         heading = box.select_one(".swal2-title")
         body = box.select_one(".swal2-html-container")
@@ -161,33 +175,39 @@ def _classify_dialog(box: Tag) -> tuple[Dialog, bool]:
         body = box.select_one(".modal-card-body")
         expected_title, expected_message = COMPLETION_TITLE, COMPLETION_MESSAGE
         kind, button_selector = Dialog.COMPLETION, ".modal-card-foot button.is-success"
-    if (
-        not heading or heading.get_text(" ", strip=True) != expected_title
-        or not body or body.get_text(" ", strip=True) != expected_message
-    ):
-        return Dialog.UNKNOWN, False
+        if "modal" in classes and heading and heading.get_text(" ", strip=True) == INCOMPLETE_TITLE:
+            expected_title, expected_message = INCOMPLETE_TITLE, INCOMPLETE_MESSAGE
+            kind, button_selector, button_label = Dialog.INCOMPLETE, ".modal-card-foot button", "Ho capito"
+    if not heading or heading.get_text(" ", strip=True) != expected_title:
+        return DialogState(Dialog.UNKNOWN)
+    message = body.get_text(" ", strip=True) if body else ""
+    matches = message == expected_message if isinstance(expected_message, str) else bool(expected_message.match(message))
+    if not matches:
+        return DialogState(Dialog.UNKNOWN)
     if kind is Dialog.PRESENCE and "swal2-show" not in classes:
-        return Dialog.TRANSITION, False
+        return DialogState(Dialog.TRANSITION)
     buttons = [
         button for button in box.select(button_selector)
-        if visible(button) and enabled(button) and button.get_text(" ", strip=True) == "OK"
+        if visible(button) and enabled(button) and button.get_text(" ", strip=True) == button_label
     ]
-    return kind, len(buttons) == 1
+    return DialogState(kind, len(buttons) == 1)
 
 
-def _active_dialog(dialogs: list[Tag]) -> tuple[Dialog | None, bool]:
+def _active_dialogs(dialogs: list[Tag]) -> tuple[DialogState | None, DialogState | None]:
     if not dialogs:
-        return None, False
+        return None, None
     if len(dialogs) == 1:
-        return _classify_dialog(dialogs[0])
+        return _classify_dialog(dialogs[0]), None
     if len(dialogs) == 2:
-        pair = dict(_classify_dialog(box) for box in dialogs)
+        pair = {state.kind: state for state in map(_classify_dialog, dialogs)}
         if Dialog.COMPLETION in pair:
             if Dialog.PRESENCE in pair:
-                return Dialog.PRESENCE, pair[Dialog.PRESENCE]
+                return pair[Dialog.PRESENCE], None
             if Dialog.TRANSITION in pair:
-                return Dialog.TRANSITION, False
-    return Dialog.UNKNOWN, False
+                return pair[Dialog.TRANSITION], None
+            if Dialog.INCOMPLETE in pair:
+                return pair[Dialog.COMPLETION], pair[Dialog.INCOMPLETE]
+    return DialogState(Dialog.UNKNOWN), None
 
 
 def link_url(base: str, link: Tag) -> str:
@@ -275,7 +295,7 @@ def read_screen(html: str, url: str) -> Screen:
                     next_is_assessment = True
                     break
 
-    dialog, dialog_can_confirm = _active_dialog(dialogs)
+    dialog, secondary = _active_dialogs(dialogs)
 
     handouts = ()
     if module is Module.FILE and not dialogs:
@@ -290,9 +310,10 @@ def read_screen(html: str, url: str) -> Screen:
         has_player=any(is_vimeo_player(frame["src"]) for frame in main.select("iframe[src]")),
         next_url=next_url,
         next_is_assessment=next_is_assessment,
-        dialog=dialog,
-        dialog_can_confirm=dialog_can_confirm,
+        dialog=dialog.kind if dialog else None,
+        dialog_can_confirm=dialog.can_confirm if dialog else False,
         handouts=handouts,
         dialog_count=len(dialogs),
         dialog_details=tuple(_describe_dialog(box) for box in dialogs[:3]),
+        secondary_dialog=secondary,
     )

@@ -23,6 +23,12 @@ La versione compare in alto nel pannello e si legge anche con `./run.sh --versio
 
 Le dispense sono organizzate per corso e modulo in `~/.local/share/ai-corsi-agent/dispense`, o sotto `XDG_DATA_HOME` se impostata. «Copia cartella dispense» copia il percorso. `./run.sh --dispense /percorso/dispense` permette di scegliere un’altra directory.
 
+## Impostazioni IA
+
+Apri l’ingranaggio accanto alla versione e premi **Continua con ChatGPT**. Accedi e autorizza l’uso del piano nella nuova scheda del browser predefinito. Il pannello mostra l’account collegato e carica i modelli resi disponibili da OpenAI. Scegli un **Modello** per salvare la preferenza e usa **Aggiorna elenco** per ricaricare il catalogo. L’analisi delle lezioni è descritta nel [piano](PIANO_IMPLEMENTAZIONE.md).
+
+L’app conserva la configurazione in `~/.config/ai-corsi-agent/ia/chatgpt.json`, o sotto `XDG_CONFIG_HOME` se impostata. Il file è riservato all’utente locale. **Disconnetti** rimuove i token dalla configurazione e chiede a OpenAI di revocare la sessione. Puoi poi ricollegare lo stesso account o sceglierne un altro. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+
 ## Registro diagnostico
 
 All’avvio l’app crea `~/.local/state/ai-corsi-agent/diagnostica.log`. Se `XDG_STATE_HOME` è impostata, usa quella directory di stato. Il pulsante «Copia percorso log» nel pannello copia il percorso del file da condividere. Il log registra stati del modulo e del player, comandi e azioni.

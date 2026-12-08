@@ -8,12 +8,14 @@ from time import monotonic
 import customtkinter as ctk
 
 from . import __version__
+from .ai_dialog import AISettingsDialog
 from .browser import BrowserWorker, Command, Status
+from .chatgpt import ChatGPTSettings
 from .session import Mode
 
 
 class Panel(ctk.CTk):
-    def __init__(self, profile: Path, handouts: Path, log_path: Path | None = None) -> None:
+    def __init__(self, profile: Path, handouts: Path, log_path: Path | None = None, *, ai_config: Path) -> None:
         ctk.set_appearance_mode("System")
         ctk.set_default_color_theme("blue")
         super().__init__()
@@ -23,6 +25,8 @@ class Panel(ctk.CTk):
         self._profile = profile
         self._handouts = handouts
         self._log_path = log_path
+        self._ai_settings = ChatGPTSettings(ai_config)
+        self._ai_dialog: AISettingsDialog | None = None
         self._worker: BrowserWorker | None = None
         self._status = Status(Mode.MANUAL, "Apertura di Classroom…")
         self._last_event: tuple[str, str] | None = None
@@ -41,6 +45,11 @@ class Panel(ctk.CTk):
             row=0, column=0, sticky="w",
         )
         ctk.CTkLabel(header, text=f"v{__version__}").grid(row=0, column=1, sticky="e")
+        ctk.CTkButton(
+            header, text="⚙", width=34, height=32, font=ctk.CTkFont(size=20),
+            fg_color="transparent", text_color=("gray15", "gray90"),
+            hover_color=("gray85", "gray25"), command=self._open_ai_settings,
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
         self._mode = ctk.CTkLabel(self, text=Mode.MANUAL, font=ctk.CTkFont(size=13, weight="bold"))
         self._mode.grid(row=1, column=0, sticky="w", padx=24)
 
@@ -87,6 +96,15 @@ class Panel(ctk.CTk):
 
         self._open_browser()
         self.after(80, self._poll)
+
+    def _open_ai_settings(self) -> None:
+        if self._closing:
+            return
+        if self._ai_dialog is None or not self._ai_dialog.winfo_exists():
+            self._ai_dialog = AISettingsDialog(self, self._ai_settings)
+        else:
+            self._ai_dialog.lift()
+        self._ai_dialog.focus_set()
 
     def _copy_log_path(self) -> None:
         self.clipboard_clear()
@@ -169,6 +187,8 @@ class Panel(ctk.CTk):
         if self._closing:
             return
         self._closing = True
+        if self._ai_dialog is not None and self._ai_dialog.winfo_exists():
+            self._ai_dialog.destroy()
         self._send(Command.CLOSE)
         self._render(self._status)
         self._wait_for_close(monotonic() + 25)

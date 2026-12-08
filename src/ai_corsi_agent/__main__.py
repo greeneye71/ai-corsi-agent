@@ -25,6 +25,8 @@ def main() -> int:
         "customtkinter": "CustomTkinter",
         "playwright": "Playwright",
     }
+    if args.check:
+        dependencies.update({"jwt": "PyJWT", "cryptography": "cryptography"})
     missing = [description for module, description in dependencies.items() if find_spec(module) is None]
     if missing:
         for description in missing:
@@ -43,6 +45,8 @@ def main() -> int:
     handouts = args.dispense or data_directory / "ai-corsi-agent" / "dispense"
     state_directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     log_path = state_directory / "ai-corsi-agent" / "diagnostica.log"
+    config_directory = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    ai_config = config_directory / "ai-corsi-agent" / "ia" / "chatgpt.json"
     with ExitStack() as stack:
         try:
             stack.enter_context(diagnostic_log(log_path))
@@ -50,7 +54,7 @@ def main() -> int:
             print(f"Impossibile creare il log: {error}", file=sys.stderr)
             log_path = None
         try:
-            panel = Panel(profile.expanduser(), handouts.expanduser().absolute(), log_path=log_path)
+            panel = Panel(profile.expanduser(), handouts.expanduser().absolute(), log_path=log_path, ai_config=ai_config)
         except TclError as error:
             print(f"Impossibile aprire il pannello grafico: {error}", file=sys.stderr)
             return 1

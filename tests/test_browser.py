@@ -52,6 +52,48 @@ class DialogCommandTests(TestCase):
         self.assertIsNone(self.worker._session.decide(self.screen, Player.PAUSED, monotonic()).action)
         self.assertEqual(self.button.click.call_count, 2)
 
+    def test_confirms_overlapping_dialogs_in_order_before_opening_next_module(self):
+        from ai_corsi_agent.browser import BrowserWorker
+        from ai_corsi_agent.classroom import Dialog
+        from ai_corsi_agent.session import Action, Mode, Player
+
+        presence = read_fixture(4, synthetic=True)
+        completion = read_fixture(5, synthetic=True)
+        closing = presence.replace("swal2-show", "swal2-hide")
+        main = '<main><h2>Modulo video: Esempio</h2><a href="201" {}>Prossimo modulo</a></main>'
+        locked = main.format('aria-disabled="true"')
+        page = SimpleNamespace(url=CURRENT, content=Mock(return_value=locked + completion + presence))
+        worker = BrowserWorker(Path("unused"))
+        worker._session.start(worker._inspect(page), monotonic())
+        presence_button, completion_button = Mock(), Mock()
+        buttons = {Dialog.PRESENCE: presence_button, Dialog.COMPLETION: completion_button}
+        worker._dialog_button = Mock(side_effect=lambda page, dialog: buttons[dialog])
+
+        def step():
+            screen = worker._inspect(page)
+            decision = worker._session.decide(screen, Player.LOADING, monotonic())
+            if decision.action is Action.CONFIRM:
+                worker._perform(page, screen, Player.LOADING, decision.action)
+            return decision.action
+
+        self.assertEqual(step(), Action.CONFIRM)
+        presence_button.click.assert_called_with(timeout=3_000, no_wait_after=True)
+        completion_button.click.assert_not_called()
+        self.assertIsNone(step())
+        page.content.return_value = locked + completion + closing
+        self.assertIsNone(step())
+        page.content.return_value = locked + completion
+        self.assertEqual(step(), Action.CONFIRM)
+        completion_button.click.assert_called_with(timeout=3_000, no_wait_after=True)
+        self.assertIsNone(step())
+        page.content.return_value = locked
+        self.assertIsNone(step())
+        page.content.return_value = main.format("")
+        self.assertEqual(step(), Action.NEXT)
+        self.assertEqual(worker._session.mode, Mode.RUNNING)
+        self.assertEqual(presence_button.click.call_count, 2)
+        self.assertEqual(completion_button.click.call_count, 2)
+
 
 @skipUnless(find_spec("playwright"), "Playwright non è installato")
 class PlayerCommandTests(TestCase):

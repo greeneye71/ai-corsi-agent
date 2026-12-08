@@ -78,7 +78,7 @@ class BrowserWorker:
         self._command_lock = Lock()
         self._session = Session()
         self._last_status: Status | None = None
-        self._last_view: tuple[Module, bool, Dialog | None, bool, bool, int] | None = None
+        self._last_view: tuple[Module, bool, Dialog | None, bool, bool, int, int] | None = None
         self._last_player: Player | None = None
         self._player_source: tuple[str, Frame] | None = None
         self._playback_clock = PlaybackClock()
@@ -232,10 +232,13 @@ class BrowserWorker:
             screen = self._screen
             view = (
                 screen.module, screen.has_player, screen.dialog, screen.dialog_can_confirm,
-                bool(screen.next_url), len(screen.handouts),
+                bool(screen.next_url), len(screen.handouts), screen.dialog_count,
             )
             if view != self._last_view:
-                logger.info("schermata modulo=%s vimeo=%s dialogo=%s confermabile=%s prossimo=%s dispense=%s", *view)
+                logger.info(
+                    "schermata modulo=%s vimeo=%s dialogo=%s confermabile=%s prossimo=%s dispense=%s dialoghi=%d",
+                    *view,
+                )
                 self._last_view = view
         return self._screen
 

@@ -11,6 +11,7 @@ dependencies = [
     "beautifulsoup4>=4.12,<5",
     "customtkinter>=5.2,<7",
     "playwright>=1.50,<2",
+    "PyJWT[crypto]>=2.12,<3",
 ]
 
 [project.scripts]

@@ -149,6 +149,47 @@ def _describe_dialog(box: Tag) -> DialogDetails:
     return DialogDetails(kind, title, _dialog_text(body, 480), tuple(buttons))
 
 
+def _classify_dialog(box: Tag) -> tuple[Dialog, bool]:
+    classes = set(box.get("class", []))
+    if "swal2-popup" in classes:
+        heading = box.select_one(".swal2-title")
+        body = box.select_one(".swal2-html-container")
+        expected_title, expected_message = PRESENCE_TITLE, PRESENCE_MESSAGE
+        kind, button_selector = Dialog.PRESENCE, "button.swal2-confirm"
+    else:
+        heading = box.select_one(".modal-card-title")
+        body = box.select_one(".modal-card-body")
+        expected_title, expected_message = COMPLETION_TITLE, COMPLETION_MESSAGE
+        kind, button_selector = Dialog.COMPLETION, ".modal-card-foot button.is-success"
+    if (
+        not heading or heading.get_text(" ", strip=True) != expected_title
+        or not body or body.get_text(" ", strip=True) != expected_message
+    ):
+        return Dialog.UNKNOWN, False
+    if kind is Dialog.PRESENCE and "swal2-show" not in classes:
+        return Dialog.TRANSITION, False
+    buttons = [
+        button for button in box.select(button_selector)
+        if visible(button) and enabled(button) and button.get_text(" ", strip=True) == "OK"
+    ]
+    return kind, len(buttons) == 1
+
+
+def _active_dialog(dialogs: list[Tag]) -> tuple[Dialog | None, bool]:
+    if not dialogs:
+        return None, False
+    if len(dialogs) == 1:
+        return _classify_dialog(dialogs[0])
+    if len(dialogs) == 2:
+        pair = dict(_classify_dialog(box) for box in dialogs)
+        if Dialog.COMPLETION in pair:
+            if Dialog.PRESENCE in pair:
+                return Dialog.PRESENCE, pair[Dialog.PRESENCE]
+            if Dialog.TRANSITION in pair:
+                return Dialog.TRANSITION, False
+    return Dialog.UNKNOWN, False
+
+
 def link_url(base: str, link: Tag) -> str:
     try:
         return urljoin(base, link["href"])
@@ -234,32 +275,7 @@ def read_screen(html: str, url: str) -> Screen:
                     next_is_assessment = True
                     break
 
-    dialog, dialog_can_confirm = None, False
-    if dialogs:
-        dialog = Dialog.UNKNOWN
-    if len(dialogs) == 1:
-        box = dialogs[0]
-        classes = set(box.get("class", []))
-        if "swal2-popup" in classes:
-            heading = box.select_one(".swal2-title")
-            body = box.select_one(".swal2-html-container")
-            expected_title, expected_message = PRESENCE_TITLE, PRESENCE_MESSAGE
-            kind, button_selector = Dialog.PRESENCE, "button.swal2-confirm"
-        else:
-            heading = box.select_one(".modal-card-title")
-            body = box.select_one(".modal-card-body")
-            expected_title, expected_message = COMPLETION_TITLE, COMPLETION_MESSAGE
-            kind, button_selector = Dialog.COMPLETION, ".modal-card-foot button.is-success"
-        if (
-            heading and heading.get_text(" ", strip=True) == expected_title
-            and body and body.get_text(" ", strip=True) == expected_message
-        ):
-            dialog = Dialog.TRANSITION if kind is Dialog.PRESENCE and "swal2-show" not in classes else kind
-            buttons = [
-                button for button in box.select(button_selector)
-                if visible(button) and enabled(button) and button.get_text(" ", strip=True) == "OK"
-            ]
-            dialog_can_confirm = dialog is not Dialog.TRANSITION and len(buttons) == 1
+    dialog, dialog_can_confirm = _active_dialog(dialogs)
 
     handouts = ()
     if module is Module.FILE and not dialogs:

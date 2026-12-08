@@ -54,6 +54,27 @@ class ClassroomTests(TestCase):
         self.assertEqual(screen.dialog, Dialog.UNKNOWN)
         self.assertFalse(screen.dialog_can_confirm)
 
+    def test_only_the_known_pair_can_be_handled_as_overlapping_dialogs(self):
+        presence = read_fixture(4, synthetic=True)
+        completion = read_fixture(5, synthetic=True)
+        warning = completion.replace("Bene!", "Attenzione!!! Ci sono parti non viste.")
+        for html in (presence + completion, completion + presence):
+            with self.subTest(html=html):
+                screen = read_screen(html, MODULE_URL)
+                self.assertEqual(screen.dialog_count, 2)
+                self.assertEqual(screen.dialog, Dialog.PRESENCE)
+                self.assertTrue(screen.dialog_can_confirm)
+
+        for html in (presence + warning, completion + warning, presence + presence, presence + completion + warning):
+            with self.subTest(html=html):
+                screen = read_screen(html, MODULE_URL)
+                self.assertEqual(screen.dialog, Dialog.UNKNOWN)
+                self.assertFalse(screen.dialog_can_confirm)
+
+        closing = read_screen(presence.replace("swal2-show", "swal2-hide") + completion, MODULE_URL)
+        self.assertEqual(closing.dialog, Dialog.TRANSITION)
+        self.assertFalse(closing.dialog_can_confirm)
+
     def test_identifies_presence_dialog_during_close_animation(self):
         page = read_fixture(4).replace("swal2-show", "swal2-hide")
         screen = read_screen(page, MODULE_URL)

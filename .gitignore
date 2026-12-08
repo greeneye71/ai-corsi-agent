@@ -9,3 +9,5 @@ dist/
 *.log.[0-9]*
 .env
 .env.*
+chatgpt.json
+chatgpt.lock

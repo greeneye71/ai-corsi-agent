@@ -1,15 +1,56 @@
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase, skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from fixture_samples import read_fixture
 
 BASE = "https://classroom.conflavoro.it/user/user_subscriptions/100/play_courses/play_modules/"
 CURRENT = BASE + "200"
 NEXT = BASE + "201"
+
+
+@skipUnless(find_spec("playwright"), "Playwright non è installato")
+class DialogCommandTests(TestCase):
+    def setUp(self):
+        from ai_corsi_agent.browser import BrowserWorker
+        from ai_corsi_agent.classroom import Dialog, Module, Screen
+
+        self.worker = BrowserWorker(Path("unused"))
+        self.screen = Screen(CURRENT, module=Module.VIDEO, dialog=Dialog.PRESENCE, dialog_can_confirm=True)
+        self.worker._session.start(self.screen, monotonic())
+        self.worker._inspect = Mock(return_value=self.screen)
+        self.button = Mock()
+        self.worker._dialog_button = Mock(return_value=self.button)
+        self.page = SimpleNamespace(url=CURRENT)
+
+    def test_times_out_during_readiness_check_and_retries_before_sending_one_click(self):
+        from playwright.sync_api import TimeoutError
+
+        from ai_corsi_agent.session import Action, Player
+
+        self.button.click.side_effect = [TimeoutError("element is not stable"), None, None]
+        self.worker._perform(self.page, self.screen, Player.PAUSED, Action.CONFIRM)
+        self.assertEqual(self.worker._session.decide(self.screen, Player.PAUSED, monotonic()).action, Action.CONFIRM)
+
+        self.worker._perform(self.page, self.screen, Player.PAUSED, Action.CONFIRM)
+        self.assertIsNone(self.worker._session.decide(self.screen, Player.PAUSED, monotonic()).action)
+        self.assertEqual(self.button.click.call_args_list, [
+            call(trial=True, timeout=1_500), call(trial=True, timeout=1_500), call(timeout=3_000, no_wait_after=True),
+        ])
+
+    def test_does_not_repeat_click_with_an_unconfirmed_result(self):
+        from playwright.sync_api import TimeoutError
+
+        from ai_corsi_agent.session import Action, Player
+
+        self.button.click.side_effect = [None, TimeoutError("click result not available")]
+        self.worker._perform(self.page, self.screen, Player.PAUSED, Action.CONFIRM)
+        self.assertIsNone(self.worker._session.decide(self.screen, Player.PAUSED, monotonic()).action)
+        self.assertEqual(self.button.click.call_count, 2)
 
 
 @skipUnless(find_spec("playwright"), "Playwright non è installato")

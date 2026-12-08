@@ -139,6 +139,13 @@ class SessionTests(TestCase):
         self.session.resume(pending, 16)
         self.assertIsNone(self.step(pending, Player.PAUSED, 17))
 
+    def test_waits_for_confirm_button_and_pauses_if_it_stays_unavailable(self):
+        blocked = replace(VIDEO, dialog=Dialog.PRESENCE, dialog_can_confirm=False)
+        self.assertIsNone(self.step(blocked, Player.PAUSED, 1))
+        self.assertEqual(self.session.mode, Mode.RUNNING)
+        self.assertIsNone(self.step(blocked, Player.PAUSED, 1 + Session.DIALOG_TIMEOUT))
+        self.assertEqual(self.session.mode, Mode.PAUSED)
+
     def test_does_not_repeat_failed_navigation_after_timeout(self):
         completed = replace(VIDEO, watched=100, next_url=NEXT)
         self.assertEqual(self.step(completed, Player.ENDED, 1), Action.NEXT)

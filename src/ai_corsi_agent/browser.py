@@ -36,6 +36,19 @@ from .session import Action, MANUAL_PAUSE_MESSAGE, Mode, PlaybackClock, Player, 
 logger = logging.getLogger(__name__)
 _PLAY_BUTTON = re.compile(r"^(?:play|riproduci|avvia)(?: (?:il )?video)?(?:\s*\([^)]*\))?$", re.I)
 _PAUSE_BUTTON = re.compile(r"^(?:pause|pausa|metti in pausa)(?: (?:il )?video)?(?:\s*\([^)]*\))?$", re.I)
+_CLICK_READINESS = {
+    "intercepts pointer events": "un altro elemento intercetta il clic",
+    "element is not stable": "pulsante in movimento",
+    "element is not visible": "pulsante non visibile",
+    "element is not enabled": "pulsante disabilitato",
+    "strict mode violation": "più pulsanti corrispondenti",
+    "detached": "pulsante rimosso o ricreato",
+}
+
+
+def _click_failure_reason(error: BrowserError) -> str:
+    detail = str(error)
+    return next((label for phrase, label in _CLICK_READINESS.items() if phrase in detail), type(error).__name__)
 
 
 class Command(StrEnum):
@@ -299,6 +312,29 @@ class BrowserWorker:
         box = box.filter(has=page.get_by_text(message, exact=True))
         return box.get_by_role("button", name="OK", exact=True)
 
+    def _confirm_dialog(self, page: Page, screen: Screen, player: Player) -> None:
+        if screen.dialog not in (Dialog.PRESENCE, Dialog.COMPLETION) or not screen.dialog_can_confirm:
+            return
+        button = self._dialog_button(page, screen.dialog)
+        try:
+            button.click(trial=True, timeout=1_500)
+        except BrowserError as error:
+            logger.info("Conferma da attendere dialogo=%s motivo=%s", screen.dialog, _click_failure_reason(error))
+            decision = self._session.wait_for_confirmation(monotonic())
+            self._publish(decision.message)
+            return
+
+        if self._inspect(page) != screen or self._suspended.is_set() or page.url != screen.url:
+            return
+        self._session.record_action(Action.CONFIRM, screen, player, monotonic())
+        logger.info("azione=%s dialogo=%s", Action.CONFIRM, screen.dialog)
+        try:
+            button.click(timeout=3_000, no_wait_after=True)
+            logger.info("Azione inviata azione=%s comando=pulsante", Action.CONFIRM)
+        except BrowserError as error:
+            logger.warning("Esito del clic non confermato dialogo=%s motivo=%s", screen.dialog, _click_failure_reason(error))
+            self._publish("Attendo la chiusura del dialogo dopo il tentativo di conferma.")
+
     def _perform(self, page: Page, expected: Screen, player: Player, action: Action) -> None:
         current = self._inspect(page)
         if current != expected or self._suspended.is_set():
@@ -306,10 +342,11 @@ class BrowserWorker:
         if action is Action.SAVE_HANDOUTS:
             self._save_handouts(page, current)
             return
+        if action is Action.CONFIRM:
+            self._confirm_dialog(page, current, player)
+            return
         button = video = None
-        if action is Action.CONFIRM and current.dialog in (Dialog.PRESENCE, Dialog.COMPLETION):
-            button = self._dialog_button(page, current.dialog)
-        elif action is Action.NEXT:
+        if action is Action.NEXT:
             button = page.get_by_role("link", name=NEXT_MODULE, exact=True)
             if button.count() != 1:
                 logger.warning("Link Prossimo modulo assente o ambiguo")

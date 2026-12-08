@@ -83,6 +83,7 @@ class Session:
         self._completed_since: float | None = None
         self._confirmed: Dialog | None = None
         self._confirmation_deadline = 0.0
+        self._confirmation_wait_since: float | None = None
         self._transition_since: float | None = None
         self._saved_handouts: tuple[str, ...] = ()
 
@@ -126,6 +127,7 @@ class Session:
             self._reset_module(now)
         else:
             self._wait_since = now
+            self._confirmation_wait_since = None
             self._clear_startup()
             self._resume_player = True
             if self._completed_since is not None:
@@ -190,9 +192,10 @@ class Session:
                     return self.pause("Il dialogo è ancora aperto. Controllalo nel browser.")
                 return Decision("Attendo la chiusura del dialogo.")
             if not screen.dialog_can_confirm:
-                return self.pause("Il pulsante di conferma non è disponibile. Controlla il dialogo.")
+                return self.wait_for_confirmation(now)
             return Decision("Confermo il dialogo di Classroom.", Action.CONFIRM)
         self._confirmed = None
+        self._confirmation_wait_since = None
 
         if screen.module is Module.VIDEO and self._completed_since is None:
             previously_completed = screen.watched == 100 and screen.next_url and not self._played
@@ -255,6 +258,13 @@ class Session:
             return Decision("Video in pausa. Attendo un dialogo di Classroom o la ripresa dal player.")
         return Decision("Avvio la riproduzione.", Action.PLAY)
 
+    def wait_for_confirmation(self, now: float) -> Decision:
+        if self._confirmation_wait_since is None:
+            self._confirmation_wait_since = now
+        if now - self._confirmation_wait_since >= self.DIALOG_TIMEOUT:
+            return self.pause("Il pulsante OK del dialogo non è cliccabile. Controllalo nel browser.")
+        return Decision("Attendo che il pulsante OK sia cliccabile.")
+
     def record_action(self, action: Action, screen: Screen, player: Player, now: float) -> None:
         """Registra il tentativo prima dell’invio, anche se il browser risponde tardi."""
         if action is Action.PLAY:
@@ -266,6 +276,7 @@ class Session:
             self._pause_for_retry_since = now
         elif action is Action.CONFIRM:
             self._confirmed = screen.dialog
+            self._confirmation_wait_since = None
             self._confirmation_deadline = now + self.DIALOG_TIMEOUT
             if screen.dialog is Dialog.COMPLETION:
                 self._completed_since = now

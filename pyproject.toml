@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-corsi-agent"
+dynamic = ["version"]
+description = "Assistente locale per le lezioni di Conflavoro Classroom"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12,<5",
+    "customtkinter>=5.2,<7",
+    "playwright>=1.50,<2",
+]
+
+[project.scripts]
+ai-corsi-agent = "ai_corsi_agent.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "ai_corsi_agent.__version__"}
